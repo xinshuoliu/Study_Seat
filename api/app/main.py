@@ -1,0 +1,141 @@
+import math
+import os
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from . import models, schemas
+from .db import Base, engine, get_db
+
+Base.metadata.create_all(engine)
+
+app = FastAPI(title="Study Seat API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:3000").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+RATING_FIELDS = ["overall", "noise", "wifi", "outlets", "seating", "comfort", "crowding"]
+CROWD_WINDOW = timedelta(hours=2)
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def summarize(db: Session, spot: models.Spot) -> schemas.SpotOut:
+    out = schemas.SpotOut.model_validate(spot)
+    aggs = [func.count(models.Review.id)] + [func.avg(getattr(models.Review, f)) for f in RATING_FIELDS]
+    row = db.execute(select(*aggs).where(models.Review.spot_id == spot.id)).one()
+    out.review_count = row[0]
+    for field, value in zip(RATING_FIELDS, row[1:]):
+        setattr(out, f"avg_{field}", round(float(value), 2) if value is not None else None)
+    tag_lists = db.scalars(select(models.Review.tags).where(models.Review.spot_id == spot.id)).all()
+    out.top_tags = [t for t, _ in Counter(t for tags in tag_lists for t in tags).most_common(5)]
+    since = datetime.now(timezone.utc) - CROWD_WINDOW
+    crowd = db.scalar(
+        select(func.avg(models.Checkin.crowd_level)).where(
+            models.Checkin.spot_id == spot.id, models.Checkin.created_at >= since
+        )
+    )
+    out.current_crowd = round(float(crowd), 2) if crowd is not None else None
+    return out
+
+
+def get_spot_or_404(db: Session, spot_id: int) -> models.Spot:
+    spot = db.get(models.Spot, spot_id)
+    if spot is None:
+        raise HTTPException(404, "Spot not found")
+    return spot
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/spots", response_model=schemas.SpotOut, status_code=201)
+def create_spot(body: schemas.SpotCreate, db: Session = Depends(get_db)):
+    if body.osm_id and db.scalar(select(models.Spot).where(models.Spot.osm_id == body.osm_id)):
+        raise HTTPException(409, "A spot with this osm_id already exists")
+    spot = models.Spot(**body.model_dump())
+    db.add(spot)
+    db.commit()
+    return summarize(db, spot)
+
+
+@app.get("/spots", response_model=list[schemas.SpotOut])
+def list_spots(
+    q: str | None = None,
+    type: schemas.SpotType | None = None,
+    min_rating: float | None = Query(default=None, ge=1, le=5),
+    tag: str | None = None,
+    lat: float | None = Query(default=None, ge=-90, le=90),
+    lon: float | None = Query(default=None, ge=-180, le=180),
+    radius_km: float | None = Query(default=None, gt=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    stmt = select(models.Spot)
+    if q:
+        stmt = stmt.where(models.Spot.name.ilike(f"%{q}%"))
+    if type:
+        stmt = stmt.where(models.Spot.type == type)
+    spots = db.scalars(stmt).all()
+    results = [summarize(db, s) for s in spots]
+    if min_rating is not None:
+        results = [s for s in results if s.avg_overall is not None and s.avg_overall >= min_rating]
+    if tag:
+        results = [s for s in results if tag in s.top_tags]
+    if lat is not None and lon is not None:
+        for s in results:
+            if s.lat is not None and s.lon is not None:
+                s.distance_km = round(haversine_km(lat, lon, s.lat, s.lon), 2)
+        if radius_km is not None:
+            results = [s for s in results if s.distance_km is not None and s.distance_km <= radius_km]
+        results.sort(key=lambda s: (s.distance_km is None, s.distance_km))
+    else:
+        results.sort(key=lambda s: (s.avg_overall is None, -(s.avg_overall or 0)))
+    return results[:limit]
+
+
+@app.get("/spots/{spot_id}", response_model=schemas.SpotOut)
+def get_spot(spot_id: int, db: Session = Depends(get_db)):
+    return summarize(db, get_spot_or_404(db, spot_id))
+
+
+@app.post("/spots/{spot_id}/reviews", response_model=schemas.ReviewOut, status_code=201)
+def create_review(spot_id: int, body: schemas.ReviewCreate, db: Session = Depends(get_db)):
+    get_spot_or_404(db, spot_id)
+    data = body.model_dump()
+    data["tags"] = sorted({t.strip().lower() for t in data["tags"] if t.strip()})
+    review = models.Review(spot_id=spot_id, **data)
+    db.add(review)
+    db.commit()
+    return review
+
+
+@app.get("/spots/{spot_id}/reviews", response_model=list[schemas.ReviewOut])
+def list_reviews(spot_id: int, db: Session = Depends(get_db)):
+    get_spot_or_404(db, spot_id)
+    stmt = select(models.Review).where(models.Review.spot_id == spot_id).order_by(models.Review.created_at.desc())
+    return db.scalars(stmt).all()
+
+
+@app.post("/spots/{spot_id}/checkins", response_model=schemas.CheckinOut, status_code=201)
+def create_checkin(spot_id: int, body: schemas.CheckinCreate, db: Session = Depends(get_db)):
+    get_spot_or_404(db, spot_id)
+    checkin = models.Checkin(spot_id=spot_id, crowd_level=body.crowd_level)
+    db.add(checkin)
+    db.commit()
+    return checkin
