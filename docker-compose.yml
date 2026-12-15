@@ -1,0 +1,22 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: studyseat
+      POSTGRES_PASSWORD: studyseat
+      POSTGRES_DB: studyseat
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgresql://studyseat:studyseat@db:5432/studyseat
+      CORS_ORIGINS: http://localhost:3000
+    ports: ["8000:8000"]
+    depends_on: [db]
+  web:
+    build: ./web
+    ports: ["3000:3000"]
+    depends_on: [api]
+volumes:
+  pgdata:
