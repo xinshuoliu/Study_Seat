@@ -89,7 +89,7 @@ Re-running is safe: spots already present (matched on `osm_id`) are skipped. Poi
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Health check, returns `{"status": "ok"}` |
-| GET | `/spots` | List spots. Filters: `q`, `type`, `min_rating`, `tag` (any tag on any review, case-insensitive), `lat`, `lon`, `radius_km`. Paging: `limit`, `offset` |
+| GET | `/spots` | List spots. Filters: `q`, `type`, `min_rating`, `tag` (any tag on any review, case-insensitive), `lat`, `lon`, `radius_km` (needs `lat` and `lon`, else 422). Paging: `limit`, `offset` |
 | POST | `/spots` | Add a spot |
 | GET | `/spots/{id}` | Spot with average ratings, top tags and current crowd level |
 | POST, GET | `/spots/{id}/reviews` | Add or list reviews |

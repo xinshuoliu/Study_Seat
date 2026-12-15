@@ -5,8 +5,10 @@ os.environ["DATABASE_URL"] = "sqlite:///./test_study_seat.db"
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db import Base, engine
+from app import main
+from app.db import Base, SessionLocal, engine
 from app.main import app
+from app.models import Review
 
 
 @pytest.fixture()
@@ -93,6 +95,46 @@ def test_tag_filter_matches_any_tag_not_just_top_five(client):
     assert [s["name"] for s in client.get("/spots?tag=rare").json()] == ["Main Library"]
     assert [s["name"] for s in client.get("/spots?tag=%20RARE%20").json()] == ["Main Library"]
     assert client.get("/spots?tag=missing").json() == []
+
+
+def test_radius_without_location_is_rejected(client):
+    assert client.get("/spots?radius_km=5").status_code == 422
+    assert client.get("/spots?lat=45.5&radius_km=5").status_code == 422
+    assert client.get("/spots?lat=45.5&lon=-73.57&radius_km=5").status_code == 200
+
+
+def test_min_rating_uses_unrounded_average(client):
+    spot = make_spot(client)
+    with SessionLocal() as db:
+        # 200 fours and one three: average 3.99502..., which displays as 4.0 but is below 4.
+        db.add_all([Review(spot_id=spot["id"], overall=4) for _ in range(200)] + [Review(spot_id=spot["id"], overall=3)])
+        db.commit()
+    assert client.get(f"/spots/{spot['id']}").json()["avg_overall"] == 4.0
+    assert client.get("/spots?min_rating=4").json() == []
+    assert len(client.get("/spots?min_rating=3.9").json()) == 1
+
+
+def test_paging_summarizes_only_the_page_and_keeps_rating_order(client, monkeypatch):
+    for i in range(7):
+        spot = make_spot(client, name=f"Spot {i}")
+        client.post(f"/spots/{spot['id']}/reviews", json={"overall": 1 + i % 5})
+    make_spot(client, name="Unrated")
+
+    sizes = []
+    real = main.summarize_many
+    monkeypatch.setattr(main, "summarize_many", lambda db, spots, **kw: (sizes.append(len(spots)), real(db, spots, **kw))[1])
+    pages = [client.get(f"/spots?limit=3&offset={o}").json() for o in (0, 3, 6)]
+
+    assert sizes == [3, 3, 2]
+    ratings = [s["avg_overall"] for page in pages for s in page]
+    assert ratings == [5, 4, 3, 2, 2, 1, 1, None]
+    assert pages[2][-1]["name"] == "Unrated"
+
+
+def test_missing_spot_returns_404_for_reviews_and_checkins(client):
+    assert client.post("/spots/999/reviews", json={"overall": 3}).status_code == 404
+    assert client.get("/spots/999/reviews").status_code == 404
+    assert client.post("/spots/999/checkins", json={"crowd_level": 3}).status_code == 404
 
 
 def test_paging_and_many_spots(client):

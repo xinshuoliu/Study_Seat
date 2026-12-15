@@ -113,7 +113,14 @@ def list_spots(
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
-    stmt = select(models.Spot)
+    if radius_km is not None and (lat is None or lon is None):
+        raise HTTPException(422, "radius_km needs both lat and lon")
+    avg = (
+        select(models.Review.spot_id, func.avg(models.Review.overall).label("avg"))
+        .group_by(models.Review.spot_id)
+        .subquery()
+    )
+    stmt = select(models.Spot).outerjoin(avg, avg.c.spot_id == models.Spot.id)
     if q:
         stmt = stmt.where(models.Spot.name.ilike(f"%{q}%"))
     if type:
@@ -130,19 +137,23 @@ def list_spots(
         wanted = tag.strip().lower()
         tagged = {sid for sid, tags in db.execute(select(models.Review.spot_id, models.Review.tags)) if wanted in tags}
         stmt = stmt.where(models.Spot.id.in_(tagged))
-    results = summarize_many(db, db.scalars(stmt).all(), with_tags=True)
     if min_rating is not None:
-        results = [s for s in results if s.avg_overall is not None and s.avg_overall >= min_rating]
-    if lat is not None and lon is not None:
-        for s in results:
-            if s.lat is not None and s.lon is not None:
-                s.distance_km = round(haversine_km(lat, lon, s.lat, s.lon), 2)
-        if radius_km is not None:
-            results = [s for s in results if s.distance_km is not None and s.distance_km <= radius_km]
-        results.sort(key=lambda s: (s.distance_km is None, s.distance_km))
-    else:
-        results.sort(key=lambda s: (s.avg_overall is None, -(s.avg_overall or 0), s.name))
-    return results[offset : offset + limit]
+        stmt = stmt.where(avg.c.avg >= min_rating)
+    if lat is None or lon is None:
+        # Sort and page in SQL, so only one page of spots gets summarized.
+        stmt = stmt.order_by(avg.c.avg.is_(None), func.round(avg.c.avg, 2).desc(), models.Spot.name)
+        return summarize_many(db, db.scalars(stmt.offset(offset).limit(limit)).all())
+    # Distance is computed in Python, but only on spot rows; ratings are summarized for the page alone.
+    spots = db.scalars(stmt).all()
+    dist = {s.id: haversine_km(lat, lon, s.lat, s.lon) for s in spots if s.lat is not None and s.lon is not None}
+    if radius_km is not None:
+        spots = [s for s in spots if s.id in dist and dist[s.id] <= radius_km]
+    spots.sort(key=lambda s: (s.id not in dist, dist.get(s.id, 0)))
+    results = summarize_many(db, spots[offset : offset + limit])
+    for s in results:
+        if s.id in dist:
+            s.distance_km = round(dist[s.id], 2)
+    return results
 
 
 @app.get("/spots/{spot_id}", response_model=schemas.SpotOut)
