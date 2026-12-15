@@ -81,6 +81,20 @@ def test_filters(client):
     assert [s["name"] for s in ordered] == ["Main Library", "Far Cafe"]
 
 
+def test_tag_filter_matches_any_tag_not_just_top_five(client):
+    spot = make_spot(client)
+    other = make_spot(client, name="Other")
+    for _ in range(5):
+        client.post(f"/spots/{spot['id']}/reviews", json={"overall": 4, "tags": ["a", "b", "c", "d", "e"]})
+    client.post(f"/spots/{spot['id']}/reviews", json={"overall": 4, "tags": ["Rare"]})
+    client.post(f"/spots/{other['id']}/reviews", json={"overall": 4, "tags": ["a"]})
+    assert "rare" not in client.get(f"/spots/{spot['id']}").json()["top_tags"]
+
+    assert [s["name"] for s in client.get("/spots?tag=rare").json()] == ["Main Library"]
+    assert [s["name"] for s in client.get("/spots?tag=%20RARE%20").json()] == ["Main Library"]
+    assert client.get("/spots?tag=missing").json() == []
+
+
 def test_paging_and_many_spots(client):
     for i in range(7):
         make_spot(client, name=f"Spot {i}")

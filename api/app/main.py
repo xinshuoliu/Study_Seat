@@ -125,11 +125,14 @@ def list_spots(
         stmt = stmt.where(
             models.Spot.lat.between(lat - dlat, lat + dlat), models.Spot.lon.between(lon - dlon, lon + dlon)
         )
+    if tag and tag.strip():
+        # Reviews store tags lowercased; match on every review tag, not just a spot's top five.
+        wanted = tag.strip().lower()
+        tagged = {sid for sid, tags in db.execute(select(models.Review.spot_id, models.Review.tags)) if wanted in tags}
+        stmt = stmt.where(models.Spot.id.in_(tagged))
     results = summarize_many(db, db.scalars(stmt).all(), with_tags=True)
     if min_rating is not None:
         results = [s for s in results if s.avg_overall is not None and s.avg_overall >= min_rating]
-    if tag:
-        results = [s for s in results if tag in s.top_tags]
     if lat is not None and lon is not None:
         for s in results:
             if s.lat is not None and s.lon is not None:

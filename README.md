@@ -60,7 +60,14 @@ npm install
 npm run dev
 ```
 
-The front end reads the API address from `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`).
+Environment variables:
+
+| Variable | Used by | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | API | Postgres connection string. Uses a local SQLite file when unset |
+| `CORS_ORIGINS` | API | Comma-separated origins allowed to call the API (default `http://localhost:3000`) |
+| `PORT` | API Docker image | Port uvicorn listens on (default `8000`) |
+| `NEXT_PUBLIC_API_URL` | Web | API address (default `http://localhost:8000`) |
 
 Everything with Postgres: `docker compose up --build`.
 
@@ -81,7 +88,8 @@ Re-running is safe: spots already present (matched on `osm_id`) are skipped. Poi
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/spots` | List spots. Filters: `q`, `type`, `min_rating`, `tag`, `lat`, `lon`, `radius_km`. Paging: `limit`, `offset` |
+| GET | `/health` | Health check, returns `{"status": "ok"}` |
+| GET | `/spots` | List spots. Filters: `q`, `type`, `min_rating`, `tag` (any tag on any review, case-insensitive), `lat`, `lon`, `radius_km`. Paging: `limit`, `offset` |
 | POST | `/spots` | Add a spot |
 | GET | `/spots/{id}` | Spot with average ratings, top tags and current crowd level |
 | POST, GET | `/spots/{id}/reviews` | Add or list reviews |
