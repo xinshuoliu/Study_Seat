@@ -64,11 +64,24 @@ The front end reads the API address from `NEXT_PUBLIC_API_URL` (default `http://
 
 Everything with Postgres: `docker compose up --build`.
 
+## Seed Montreal and the South Shore
+
+Loads cafes, libraries and named parks from OpenStreetMap (Overpass API). Montreal island plus the South Shore by default; Laval comes along with the Montreal box.
+
+```
+cd api
+python -m scripts.seed_osm                       # Montreal + South Shore
+python -m scripts.seed_osm --regions monteregie  # wider Monteregie box
+python -m scripts.seed_osm --file overpass.json  # use a saved Overpass response
+```
+
+Re-running is safe: spots already present (matched on `osm_id`) are skipped. Point `DATABASE_URL` at Supabase to seed the hosted database. Map data is (c) OpenStreetMap contributors (ODbL); the map shows the credit.
+
 ## API
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/spots` | List spots. Filters: `q`, `type`, `min_rating`, `tag`, `lat`, `lon`, `radius_km` |
+| GET | `/spots` | List spots. Filters: `q`, `type`, `min_rating`, `tag`, `lat`, `lon`, `radius_km`. Paging: `limit`, `offset` |
 | POST | `/spots` | Add a spot |
 | GET | `/spots/{id}` | Spot with average ratings, top tags and current crowd level |
 | POST, GET | `/spots/{id}/reviews` | Add or list reviews |
@@ -76,4 +89,4 @@ Everything with Postgres: `docker compose up --build`.
 
 ## Status
 
-Phase 1 is in progress. Sign-in, photos and seeding spots from OpenStreetMap are not built yet.
+Phase 1 is in progress. The seed script is covered by tests on sample data but has not yet been run against the live Overpass API. Sign-in and photos are not built yet.

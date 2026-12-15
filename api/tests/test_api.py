@@ -79,3 +79,13 @@ def test_filters(client):
     assert [s["name"] for s in near] == ["Main Library"] and near[0]["distance_km"] == 0.0
     ordered = client.get("/spots?lat=45.5&lon=-73.57").json()
     assert [s["name"] for s in ordered] == ["Main Library", "Far Cafe"]
+
+
+def test_paging_and_many_spots(client):
+    for i in range(7):
+        make_spot(client, name=f"Spot {i}")
+    page1 = client.get("/spots?limit=3").json()
+    page2 = client.get("/spots?limit=3&offset=3").json()
+    page3 = client.get("/spots?limit=3&offset=6").json()
+    names = [s["name"] for s in page1 + page2 + page3]
+    assert len(names) == 7 and len(set(names)) == 7

@@ -33,23 +33,49 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(math.sqrt(a))
 
 
-def summarize(db: Session, spot: models.Spot) -> schemas.SpotOut:
-    out = schemas.SpotOut.model_validate(spot)
-    aggs = [func.count(models.Review.id)] + [func.avg(getattr(models.Review, f)) for f in RATING_FIELDS]
-    row = db.execute(select(*aggs).where(models.Review.spot_id == spot.id)).one()
-    out.review_count = row[0]
-    for field, value in zip(RATING_FIELDS, row[1:]):
-        setattr(out, f"avg_{field}", round(float(value), 2) if value is not None else None)
-    tag_lists = db.scalars(select(models.Review.tags).where(models.Review.spot_id == spot.id)).all()
-    out.top_tags = [t for t, _ in Counter(t for tags in tag_lists for t in tags).most_common(5)]
-    since = datetime.now(timezone.utc) - CROWD_WINDOW
-    crowd = db.scalar(
-        select(func.avg(models.Checkin.crowd_level)).where(
-            models.Checkin.spot_id == spot.id, models.Checkin.created_at >= since
+def summarize_many(db: Session, spots: list[models.Spot], with_tags: bool = True) -> list[schemas.SpotOut]:
+    """Build SpotOut for many spots with a fixed number of queries, however many spots there are."""
+    ids = [s.id for s in spots]
+    stats: dict[int, tuple] = {}
+    crowd: dict[int, float] = {}
+    tags: dict[int, Counter] = {}
+    if ids:
+        aggs = [models.Review.spot_id, func.count(models.Review.id)] + [
+            func.avg(getattr(models.Review, f)) for f in RATING_FIELDS
+        ]
+        for row in db.execute(select(*aggs).where(models.Review.spot_id.in_(ids)).group_by(models.Review.spot_id)):
+            stats[row[0]] = row[1:]
+        since = datetime.now(timezone.utc) - CROWD_WINDOW
+        crowd_rows = db.execute(
+            select(models.Checkin.spot_id, func.avg(models.Checkin.crowd_level))
+            .where(models.Checkin.spot_id.in_(ids), models.Checkin.created_at >= since)
+            .group_by(models.Checkin.spot_id)
         )
-    )
-    out.current_crowd = round(float(crowd), 2) if crowd is not None else None
+        crowd = {spot_id: float(avg) for spot_id, avg in crowd_rows}
+        if with_tags:
+            for spot_id, tag_list in db.execute(
+                select(models.Review.spot_id, models.Review.tags).where(models.Review.spot_id.in_(ids))
+            ):
+                tags.setdefault(spot_id, Counter()).update(tag_list)
+
+    out = []
+    for spot in spots:
+        item = schemas.SpotOut.model_validate(spot)
+        row = stats.get(spot.id)
+        if row:
+            item.review_count = row[0]
+            for field, value in zip(RATING_FIELDS, row[1:]):
+                setattr(item, f"avg_{field}", round(float(value), 2) if value is not None else None)
+        if spot.id in tags:
+            item.top_tags = [t for t, _ in tags[spot.id].most_common(5)]
+        if spot.id in crowd:
+            item.current_crowd = round(crowd[spot.id], 2)
+        out.append(item)
     return out
+
+
+def summarize(db: Session, spot: models.Spot) -> schemas.SpotOut:
+    return summarize_many(db, [spot])[0]
 
 
 def get_spot_or_404(db: Session, spot_id: int) -> models.Spot:
@@ -83,7 +109,8 @@ def list_spots(
     lat: float | None = Query(default=None, ge=-90, le=90),
     lon: float | None = Query(default=None, ge=-180, le=180),
     radius_km: float | None = Query(default=None, gt=0),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=5000),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     stmt = select(models.Spot)
@@ -91,8 +118,14 @@ def list_spots(
         stmt = stmt.where(models.Spot.name.ilike(f"%{q}%"))
     if type:
         stmt = stmt.where(models.Spot.type == type)
-    spots = db.scalars(stmt).all()
-    results = [summarize(db, s) for s in spots]
+    if lat is not None and lon is not None and radius_km is not None:
+        # Cheap bounding box in SQL first; the exact distance filter runs below.
+        dlat = radius_km / 111.0
+        dlon = radius_km / (111.0 * max(math.cos(math.radians(lat)), 0.01))
+        stmt = stmt.where(
+            models.Spot.lat.between(lat - dlat, lat + dlat), models.Spot.lon.between(lon - dlon, lon + dlon)
+        )
+    results = summarize_many(db, db.scalars(stmt).all(), with_tags=True)
     if min_rating is not None:
         results = [s for s in results if s.avg_overall is not None and s.avg_overall >= min_rating]
     if tag:
@@ -105,8 +138,8 @@ def list_spots(
             results = [s for s in results if s.distance_km is not None and s.distance_km <= radius_km]
         results.sort(key=lambda s: (s.distance_km is None, s.distance_km))
     else:
-        results.sort(key=lambda s: (s.avg_overall is None, -(s.avg_overall or 0)))
-    return results[:limit]
+        results.sort(key=lambda s: (s.avg_overall is None, -(s.avg_overall or 0), s.name))
+    return results[offset : offset + limit]
 
 
 @app.get("/spots/{spot_id}", response_model=schemas.SpotOut)
