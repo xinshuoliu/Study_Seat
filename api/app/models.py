@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -29,9 +29,11 @@ class Spot(Base):
 
 class Review(Base):
     __tablename__ = "reviews"
+    __table_args__ = (UniqueConstraint("spot_id", "user_id", name="uq_reviews_spot_user"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     spot_id: Mapped[int] = mapped_column(ForeignKey("spots.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)  # Supabase Auth user id
     overall: Mapped[int] = mapped_column(Integer)
     noise: Mapped[int | None] = mapped_column(Integer, default=None)
     wifi: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -54,7 +56,18 @@ class Checkin(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     spot_id: Mapped[int] = mapped_column(ForeignKey("spots.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
     crowd_level: Mapped[int] = mapped_column(Integer)  # 1 (empty) to 5 (packed)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
 
     spot: Mapped[Spot] = relationship(back_populates="checkins")
+
+
+class Photo(Base):
+    __tablename__ = "photos"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    spot_id: Mapped[int] = mapped_column(ForeignKey("spots.id"), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    storage_key: Mapped[str] = mapped_column(String(200))  # path inside the Supabase Storage bucket
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

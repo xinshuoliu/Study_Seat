@@ -1,3 +1,5 @@
+import { accessToken } from "./supabase";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export type Spot = {
@@ -37,12 +39,20 @@ export type Review = {
   created_at: string;
 };
 
+export type Photo = {
+  id: number;
+  spot_id: number;
+  url: string;
+  created_at: string;
+};
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    cache: "no-store",
-  });
+  const headers = new Headers(init?.headers);
+  // For uploads (FormData) the browser must set the Content-Type itself, with the multipart boundary.
+  if (!(init?.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const token = await accessToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(`${API_URL}${path}`, { ...init, headers, cache: "no-store" });
   if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
   return res.json() as Promise<T>;
 }

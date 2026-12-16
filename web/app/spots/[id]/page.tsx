@@ -1,16 +1,28 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { FormEvent, useCallback, useEffect, useState } from "react";
-import { api, fmt, Review, Spot } from "@/lib/api";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from "react";
+import { api, fmt, Photo, Review, Spot } from "@/lib/api";
+import { signInWithGoogle, useUserEmail } from "@/lib/supabase";
 
 const SUB_RATINGS = ["noise", "wifi", "outlets", "seating", "comfort", "crowding"] as const;
 const TAGS = ["late night", "group friendly", "silent", "has food", "free"];
+
+function SignInPrompt({ what, loading }: { what: string; loading: boolean }) {
+  if (loading) return null;
+  return (
+    <p className="muted">
+      <button onClick={signInWithGoogle}>Sign in with Google</button> to {what}.
+    </p>
+  );
+}
 
 export default function SpotPage() {
   const { id } = useParams<{ id: string }>();
   const [spot, setSpot] = useState<Spot | null>(null);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const email = useUserEmail();
   const [tags, setTags] = useState<string[]>([]);
   const [error, setError] = useState("");
 
@@ -18,6 +30,7 @@ export default function SpotPage() {
     try {
       setSpot(await api<Spot>(`/spots/${id}`));
       setReviews(await api<Review[]>(`/spots/${id}/reviews`));
+      setPhotos(await api<Photo[]>(`/spots/${id}/photos`));
     } catch (e) {
       setError(String(e));
     }
@@ -28,8 +41,29 @@ export default function SpotPage() {
   }, [load]);
 
   async function checkin(level: number) {
-    await api(`/spots/${id}/checkins`, { method: "POST", body: JSON.stringify({ crowd_level: level }) });
-    load();
+    try {
+      await api(`/spots/${id}/checkins`, { method: "POST", body: JSON.stringify({ crowd_level: level }) });
+      setError("");
+      load();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function uploadPhoto(e: ChangeEvent<HTMLInputElement>) {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    const body = new FormData();
+    body.append("file", file);
+    try {
+      await api(`/spots/${id}/photos`, { method: "POST", body });
+      setError("");
+      load();
+    } catch (err) {
+      setError(String(err));
+    }
+    input.value = "";
   }
 
   async function submitReview(e: FormEvent<HTMLFormElement>) {
@@ -43,9 +77,10 @@ export default function SpotPage() {
       await api(`/spots/${id}/reviews`, { method: "POST", body: JSON.stringify(body) });
       form.reset();
       setTags([]);
+      setError("");
       load();
     } catch (err) {
-      setError(String(err));
+      setError(String(err).startsWith("Error: 409") ? "You have already reviewed this spot." : String(err));
     }
   }
 
@@ -72,15 +107,45 @@ export default function SpotPage() {
       <div className="card">
         <strong>How busy is it right now?</strong>{" "}
         {spot.current_crowd !== null && <span className="muted">(recent average {fmt(spot.current_crowd)} / 5)</span>}
-        <div className="row" style={{ marginTop: 8 }}>
-          {[1, 2, 3, 4, 5].map((n) => (
-            <button key={n} className="secondary" onClick={() => checkin(n)}>
-              {n}{n === 1 ? " empty" : n === 5 ? " packed" : ""}
-            </button>
-          ))}
-        </div>
+        {email ? (
+          <div className="row" style={{ marginTop: 8 }}>
+            {[1, 2, 3, 4, 5].map((n) => (
+              <button key={n} className="secondary" onClick={() => checkin(n)}>
+                {n}{n === 1 ? " empty" : n === 5 ? " packed" : ""}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <SignInPrompt what="report how busy it is" loading={email === undefined} />
+        )}
+        {error && <p className="error">{error}</p>}
       </div>
 
+      <div className="card">
+        <strong>Photos</strong>
+        {photos.length === 0 && <p className="muted">No photos yet.</p>}
+        <div className="grid" style={{ marginTop: 8 }}>
+          {photos.map((p) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={p.id} src={p.url} alt={`Photo of ${spot.name}`} style={{ width: "100%", borderRadius: 8 }} />
+          ))}
+        </div>
+        {email ? (
+          <p>
+            <label>Add a photo (JPEG, PNG or WebP, up to 5 MB)</label>
+            <input type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadPhoto} />
+          </p>
+        ) : (
+          <SignInPrompt what="add a photo" loading={email === undefined} />
+        )}
+      </div>
+
+      {!email ? (
+        <div className="card">
+          <strong>Write a review</strong>
+          <SignInPrompt what="write a review" loading={email === undefined} />
+        </div>
+      ) : (
       <form onSubmit={submitReview} className="card">
         <strong>Write a review</strong>
         <label>Overall (1 to 5)</label>
@@ -123,6 +188,7 @@ export default function SpotPage() {
         <p><button type="submit">Post review</button></p>
         {error && <p className="error">{error}</p>}
       </form>
+      )}
 
       {reviews.map((r) => (
         <div key={r.id} className="card">

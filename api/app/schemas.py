@@ -50,6 +50,13 @@ class CheckinOut(CheckinCreate):
     created_at: datetime
 
 
+class PhotoOut(BaseModel):
+    id: int
+    spot_id: int
+    url: str
+    created_at: datetime
+
+
 class SpotOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -1,17 +1,24 @@
 import math
 import os
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from alembic import command
+from alembic.config import Config
+from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import models, schemas
-from .db import Base, engine, get_db
+from . import models, schemas, storage
+from .auth import current_user_id
+from .db import get_db
 
-Base.metadata.create_all(engine)
+# Bring the database up to the latest schema on startup (creates the tables on a fresh database).
+command.upgrade(Config(str(Path(__file__).resolve().parent.parent / "alembic.ini")), "head")
 
 app = FastAPI(title="Study Seat API")
 app.add_middleware(
@@ -23,6 +30,13 @@ app.add_middleware(
 
 RATING_FIELDS = ["overall", "noise", "wifi", "outlets", "seating", "comfort", "crowding"]
 CROWD_WINDOW = timedelta(hours=2)
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+# Allowed photo types: content type -> (file extension, bytes the file must start with).
+PHOTO_TYPES = {
+    "image/jpeg": ("jpg", b"\xff\xd8\xff"),
+    "image/png": ("png", b"\x89PNG\r\n\x1a\n"),
+    "image/webp": ("webp", b"RIFF"),
+}
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -162,13 +176,22 @@ def get_spot(spot_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/spots/{spot_id}/reviews", response_model=schemas.ReviewOut, status_code=201)
-def create_review(spot_id: int, body: schemas.ReviewCreate, db: Session = Depends(get_db)):
+def create_review(
+    spot_id: int,
+    body: schemas.ReviewCreate,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(current_user_id),
+):
     get_spot_or_404(db, spot_id)
     data = body.model_dump()
     data["tags"] = sorted({t.strip().lower() for t in data["tags"] if t.strip()})
-    review = models.Review(spot_id=spot_id, **data)
+    review = models.Review(spot_id=spot_id, user_id=user_id, **data)
     db.add(review)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # the unique (spot, user) constraint
+        db.rollback()
+        raise HTTPException(409, "You have already reviewed this spot")
     return review
 
 
@@ -180,9 +203,54 @@ def list_reviews(spot_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/spots/{spot_id}/checkins", response_model=schemas.CheckinOut, status_code=201)
-def create_checkin(spot_id: int, body: schemas.CheckinCreate, db: Session = Depends(get_db)):
+def create_checkin(
+    spot_id: int,
+    body: schemas.CheckinCreate,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(current_user_id),
+):
     get_spot_or_404(db, spot_id)
-    checkin = models.Checkin(spot_id=spot_id, crowd_level=body.crowd_level)
+    checkin = models.Checkin(spot_id=spot_id, user_id=user_id, crowd_level=body.crowd_level)
     db.add(checkin)
     db.commit()
     return checkin
+
+
+def photo_out(photo: models.Photo) -> schemas.PhotoOut:
+    return schemas.PhotoOut(
+        id=photo.id, spot_id=photo.spot_id, url=storage.public_url(photo.storage_key), created_at=photo.created_at
+    )
+
+
+@app.post("/spots/{spot_id}/photos", response_model=schemas.PhotoOut, status_code=201)
+def create_photo(
+    spot_id: int,
+    file: UploadFile,
+    db: Session = Depends(get_db),
+    user_id: str = Depends(current_user_id),
+):
+    get_spot_or_404(db, spot_id)
+    if file.content_type not in PHOTO_TYPES:
+        raise HTTPException(415, "Photos must be JPEG, PNG or WebP")
+    data = file.file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(413, "Photos can be at most 5 MB")
+    extension, signature = PHOTO_TYPES[file.content_type]
+    if not data.startswith(signature) or (extension == "webp" and data[8:12] != b"WEBP"):
+        raise HTTPException(415, "The file is not a valid image of its declared type")
+    key = f"{spot_id}/{uuid.uuid4().hex}.{extension}"
+    try:
+        storage.upload(key, data, file.content_type)
+    except storage.StorageError as e:
+        raise HTTPException(502, str(e))
+    photo = models.Photo(spot_id=spot_id, user_id=user_id, storage_key=key)
+    db.add(photo)
+    db.commit()
+    return photo_out(photo)
+
+
+@app.get("/spots/{spot_id}/photos", response_model=list[schemas.PhotoOut])
+def list_photos(spot_id: int, db: Session = Depends(get_db)):
+    get_spot_or_404(db, spot_id)
+    stmt = select(models.Photo).where(models.Photo.spot_id == spot_id).order_by(models.Photo.created_at.desc())
+    return [photo_out(p) for p in db.scalars(stmt).all()]

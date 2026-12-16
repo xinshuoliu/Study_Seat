@@ -1,6 +1,7 @@
 import "./globals.css";
 import type { Metadata } from "next";
 import Link from "next/link";
+import AuthButton from "@/components/AuthButton";
 
 export const metadata: Metadata = {
   title: "Study Seat",
@@ -16,7 +17,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/" style={{ textDecoration: "none" }}>
               <h1>Study Seat</h1>
             </Link>
-            <Link href="/spots/new">+ Add a spot</Link>
+            <span className="row">
+              <Link href="/spots/new">+ Add a spot</Link>
+              <AuthButton />
+            </span>
           </header>
           {children}
         </main>
